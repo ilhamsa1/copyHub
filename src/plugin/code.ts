@@ -28,11 +28,19 @@ interface SerializedNode {
   children?: SerializedNode[];
 }
 
+interface TextChange {
+  nodeName: string;
+  nodeId: string;
+  oldText: string;
+  newText: string;
+}
+
 interface FrameSnapshot {
   timestamp: number;
   label: string;
   state: SerializedNode;
   diffSummary?: string;
+  textChanges?: TextChange[];
 }
 
 // Deep-clone via JSON so every property of every paint/effect variant is preserved.
@@ -101,6 +109,70 @@ function diffSummary(prev: SerializedNode, curr: SerializedNode): string {
   return changes.length > 0 ? changes.join(', ') : 'no changes detected';
 }
 
+// ─── Text Change Detection ───────────────────────────────────────────────────
+
+function collectTextNodes(node: SerializedNode): Map<string, { name: string; text: string }> {
+  const result = new Map<string, { name: string; text: string }>();
+
+  function walk(n: SerializedNode) {
+    if (n.type === 'TEXT' && n.characters !== undefined) {
+      result.set(n.id, { name: n.name, text: n.characters });
+    }
+    if (n.children) {
+      for (const child of n.children) {
+        walk(child);
+      }
+    }
+  }
+
+  walk(node);
+  return result;
+}
+
+function computeTextChanges(prev: SerializedNode, curr: SerializedNode): TextChange[] {
+  const prevTexts = collectTextNodes(prev);
+  const currTexts = collectTextNodes(curr);
+  const changes: TextChange[] = [];
+
+  // Check for changed or new text nodes
+  for (const [id, currData] of currTexts) {
+    const prevData = prevTexts.get(id);
+    if (!prevData) {
+      // New text node
+      if (currData.text.trim()) {
+        changes.push({
+          nodeId: id,
+          nodeName: currData.name,
+          oldText: '',
+          newText: currData.text,
+        });
+      }
+    } else if (prevData.text !== currData.text) {
+      // Changed text
+      changes.push({
+        nodeId: id,
+        nodeName: currData.name,
+        oldText: prevData.text,
+        newText: currData.text,
+      });
+    }
+  }
+
+  // Check for deleted text nodes
+  for (const [id, prevData] of prevTexts) {
+    if (!currTexts.has(id) && prevData.text.trim()) {
+      changes.push({
+        nodeId: id,
+        nodeName: prevData.name,
+        oldText: prevData.text,
+        newText: '',
+      });
+    }
+  }
+
+  return changes;
+}
+
 // ─── Storage helpers ─────────────────────────────────────────────────────────
 
 function getHistory(node: FrameNode | ComponentNode | SectionNode): FrameSnapshot[] {
@@ -138,7 +210,106 @@ function hasChangedSinceLastSnapshot(node: FrameNode | ComponentNode | SectionNo
 
 // ─── Plugin init ─────────────────────────────────────────────────────────────
 
-figma.showUI(__html__, { width: 460, height: 600, title: 'Frame History Tracker' });
+figma.showUI(__html__, { width: 460, height: 600, title: 'CopyHub' });
+
+// ─── Auto-snapshot on document changes ───────────────────────────────────────
+
+const AUTO_SNAPSHOT_DELAY_MS = 2000; // Wait 2 seconds after last change before auto-saving
+const pendingAutoSnapshots = new Map<string, ReturnType<typeof setTimeout>>();
+
+function scheduleAutoSnapshot(frameId: string) {
+  // Clear any existing timer for this frame
+  const existing = pendingAutoSnapshots.get(frameId);
+  if (existing) clearTimeout(existing);
+
+  // Schedule a new snapshot after the debounce delay
+  const timer = setTimeout(async () => {
+    pendingAutoSnapshots.delete(frameId);
+
+    const node = await figma.getNodeByIdAsync(frameId) as FrameNode | null;
+    if (!node || !isTrackable(node)) return;
+    if (!hasChangedSinceLastSnapshot(node)) return; // No actual changes
+
+    const history = getHistory(node);
+    const currentState = serializeNode(node);
+    const lastSnapshot = history[history.length - 1];
+    const summary = lastSnapshot ? diffSummary(lastSnapshot.state, currentState) : 'Initial snapshot';
+    const textChanges = lastSnapshot ? computeTextChanges(lastSnapshot.state, currentState) : [];
+
+    const snapshot: FrameSnapshot = {
+      timestamp: Date.now(),
+      label: `Auto-save ${history.length + 1}`,
+      state: currentState,
+      diffSummary: summary,
+      textChanges: textChanges.length > 0 ? textChanges : undefined,
+    };
+
+    const updated = [...history, snapshot].slice(-MAX_SNAPSHOTS);
+    setHistory(node, updated);
+
+    // Notify UI about the new snapshot
+    figma.ui.postMessage({
+      type: 'snapshot-taken',
+      frameId,
+      snapshots: updated,
+    });
+
+    figma.notify(`Auto-saved snapshot for "${node.name}"`, { timeout: 1500 });
+  }, AUTO_SNAPSHOT_DELAY_MS);
+
+  pendingAutoSnapshots.set(frameId, timer);
+}
+
+// Find which tracked frame (if any) contains or is the changed node
+async function findParentFrame(nodeId: string): Promise<string | null> {
+  let node = await figma.getNodeByIdAsync(nodeId);
+  while (node) {
+    if (isTrackable(node as SceneNode)) {
+      return node.id;
+    }
+    node = node.parent;
+  }
+  return null;
+}
+
+// Must load all pages before registering documentchange handler in dynamic-page mode
+(async () => {
+  await figma.loadAllPagesAsync();
+
+  figma.on('documentchange', async (event) => {
+    const affectedFrameIds = new Set<string>();
+
+    for (const change of event.documentChanges) {
+      if (change.type === 'PROPERTY_CHANGE' || change.type === 'CREATE' || change.type === 'DELETE') {
+        const nodeId = 'id' in change ? change.id : null;
+        if (nodeId) {
+          const frameId = await findParentFrame(nodeId);
+          if (frameId) {
+            affectedFrameIds.add(frameId);
+          }
+        }
+      }
+    }
+
+    for (const frameId of affectedFrameIds) {
+      scheduleAutoSnapshot(frameId);
+    }
+
+    // Also update the UI to show "changed" indicators
+    if (affectedFrameIds.size > 0) {
+      const frames = getAllFrames();
+      figma.ui.postMessage({
+        type: 'frames-data',
+        frames: frames.map((f) => ({
+          id: f.id,
+          name: f.name,
+          snapshotCount: getHistory(f).length,
+          hasChanges: hasChangedSinceLastSnapshot(f),
+        })),
+    });
+    }
+  });
+})();
 
 // ─── Message handler ──────────────────────────────────────────────────────────
 
@@ -183,12 +354,14 @@ figma.ui.onmessage = async (msg) => {
       const currentState = serializeNode(node);
       const lastSnapshot = history[history.length - 1];
       const summary = lastSnapshot ? diffSummary(lastSnapshot.state, currentState) : 'Initial snapshot';
+      const textChanges = lastSnapshot ? computeTextChanges(lastSnapshot.state, currentState) : [];
 
       const snapshot: FrameSnapshot = {
         timestamp: Date.now(),
         label: msg.label || `Snapshot ${history.length + 1}`,
         state: currentState,
         diffSummary: summary,
+        textChanges: textChanges.length > 0 ? textChanges : undefined,
       };
 
       const updated = [...history, snapshot].slice(-MAX_SNAPSHOTS);

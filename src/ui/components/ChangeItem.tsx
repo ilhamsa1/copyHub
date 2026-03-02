@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FrameSnapshot } from '../types';
 import { formatTime } from '../App';
+import TextDiff from './TextDiff';
 
 interface Props {
   snapshot: FrameSnapshot;
@@ -41,6 +42,9 @@ export default function ChangeItem({ snapshot, index, isLatest, frameId, onRollb
           <div className="snapshot-item__diff" title={snapshot.diffSummary}>
             {snapshot.diffSummary}
           </div>
+        )}
+        {snapshot.textChanges && snapshot.textChanges.length > 0 && (
+          <TextDiff textChanges={snapshot.textChanges} />
         )}
         <div className="snapshot-item__actions">
           {!isLatest && (

@@ -30,11 +30,19 @@ export interface SerializedNode {
   children?: SerializedNode[];
 }
 
+export interface TextChange {
+  nodeName: string;
+  nodeId: string;
+  oldText: string;
+  newText: string;
+}
+
 export interface FrameSnapshot {
   timestamp: number;
   label: string;
   state: SerializedNode;
   diffSummary?: string;
+  textChanges?: TextChange[];
 }
 
 export interface FrameInfo {
