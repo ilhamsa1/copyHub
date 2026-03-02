@@ -6,18 +6,24 @@ interface Props {
   selectedFrame: FrameInfo | null;
   snapshots: FrameSnapshot[];
   loading: boolean;
+  previewingIndex: number | null;
   onTakeSnapshot: (frameId: string, label: string) => void;
   onRollback: (frameId: string, snapshotIndex: number) => void;
   onDeleteSnapshot: (frameId: string, snapshotIndex: number) => void;
+  onPreview: (frameId: string, snapshotIndex: number) => void;
+  onCancelPreview: (frameId: string) => void;
 }
 
 export default function HistoryPanel({
   selectedFrame,
   snapshots,
   loading,
+  previewingIndex,
   onTakeSnapshot,
   onRollback,
   onDeleteSnapshot,
+  onPreview,
+  onCancelPreview,
 }: Props) {
   const [snapshotLabel, setSnapshotLabel] = useState('');
 
@@ -113,10 +119,11 @@ export default function HistoryPanel({
             </div>
           </div>
         ) : (
-          <div className="snapshot-list">
+          <div className={`snapshot-list ${previewingIndex !== null ? 'snapshot-list--has-preview' : ''}`}>
             {orderedSnapshots.map((snap, displayIndex) => {
               const originalIndex = snapshots.length - 1 - displayIndex;
               const isLatest = displayIndex === 0;
+              const isOtherWhilePreviewing = previewingIndex !== null && previewingIndex !== originalIndex;
               return (
                 <ChangeItem
                   key={snap.timestamp}
@@ -124,8 +131,12 @@ export default function HistoryPanel({
                   index={originalIndex}
                   isLatest={isLatest}
                   frameId={selectedFrame.id}
+                  isPreviewing={previewingIndex === originalIndex}
+                  isDimmed={isOtherWhilePreviewing}
                   onRollback={onRollback}
                   onDelete={onDeleteSnapshot}
+                  onPreview={onPreview}
+                  onCancelPreview={onCancelPreview}
                 />
               );
             })}

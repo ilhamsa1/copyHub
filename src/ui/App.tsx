@@ -1,10 +1,57 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { FrameInfo, FrameSnapshot, PluginMessage, UIMessage } from './types';
 import FrameList from './components/FrameList';
 import HistoryPanel from './components/HistoryPanel';
 
 function postMessage(msg: UIMessage) {
   parent.postMessage({ pluginMessage: msg }, '*');
+}
+
+function ResizeHandle() {
+  const handleRef = useRef<HTMLDivElement>(null);
+  
+  useEffect(() => {
+    const handle = handleRef.current;
+    if (!handle) return;
+
+    let startX = 0;
+    let startY = 0;
+    let startWidth = 0;
+    let startHeight = 0;
+
+    const onMouseDown = (e: MouseEvent) => {
+      e.preventDefault();
+      startX = e.clientX;
+      startY = e.clientY;
+      startWidth = window.innerWidth;
+      startHeight = window.innerHeight;
+      
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onMouseUp);
+      document.body.style.cursor = 'nwse-resize';
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      const newWidth = Math.max(400, startWidth + (e.clientX - startX));
+      const newHeight = Math.max(300, startHeight + (e.clientY - startY));
+      postMessage({ type: 'resize-ui', width: newWidth, height: newHeight });
+    };
+
+    const onMouseUp = () => {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+      document.body.style.cursor = '';
+    };
+
+    handle.addEventListener('mousedown', onMouseDown);
+    return () => {
+      handle.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+    };
+  }, []);
+
+  return <div ref={handleRef} className="resize-handle" />;
 }
 
 function formatTime(ts: number): string {
@@ -23,6 +70,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [previewingIndex, setPreviewingIndex] = useState<number | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -65,9 +113,27 @@ export default function App() {
           break;
 
         case 'rollback-done':
-          showToast('Rollback applied');
+          showToast('Rollback applied - newer snapshots removed');
+          setSnapshots(msg.snapshots);
+          setPreviewingIndex(null);
+          setFrames((prev) =>
+            prev.map((f) =>
+              f.id === msg.frameId
+                ? { ...f, snapshotCount: msg.snapshots.length, hasChanges: false }
+                : f
+            )
+          );
           setHistoryLoading(false);
-          refreshFrames();
+          break;
+
+        case 'preview-started':
+          setPreviewingIndex(msg.snapshotIndex);
+          showToast('Preview mode - frame shows snapshot state');
+          break;
+
+        case 'preview-cancelled':
+          setPreviewingIndex(null);
+          showToast('Preview cancelled - frame restored');
           break;
 
         case 'error':
@@ -83,10 +149,15 @@ export default function App() {
   }, [showToast, refreshFrames]);
 
   const handleSelectFrame = useCallback((frameId: string) => {
+    // Cancel any active preview when switching frames
+    if (previewingIndex !== null && selectedFrameId) {
+      postMessage({ type: 'cancel-preview', frameId: selectedFrameId });
+      setPreviewingIndex(null);
+    }
     setSelectedFrameId(frameId);
     setHistoryLoading(true);
     postMessage({ type: 'get-history', frameId });
-  }, []);
+  }, [previewingIndex, selectedFrameId]);
 
   const handleTakeSnapshot = useCallback((frameId: string, label: string) => {
     postMessage({ type: 'take-snapshot', frameId, label });
@@ -105,6 +176,17 @@ export default function App() {
         f.id === frameId ? { ...f, snapshotCount: Math.max(0, f.snapshotCount - 1) } : f
       )
     );
+    if (previewingIndex === snapshotIndex) {
+      setPreviewingIndex(null);
+    }
+  }, [previewingIndex]);
+
+  const handlePreview = useCallback((frameId: string, snapshotIndex: number) => {
+    postMessage({ type: 'preview-snapshot', frameId, snapshotIndex });
+  }, []);
+
+  const handleCancelPreview = useCallback((frameId: string) => {
+    postMessage({ type: 'cancel-preview', frameId });
   }, []);
 
   const selectedFrame = frames.find((f) => f.id === selectedFrameId) ?? null;
@@ -148,13 +230,17 @@ export default function App() {
           selectedFrame={selectedFrame}
           snapshots={snapshots}
           loading={historyLoading}
+          previewingIndex={previewingIndex}
           onTakeSnapshot={handleTakeSnapshot}
           onRollback={handleRollback}
           onDeleteSnapshot={handleDeleteSnapshot}
+          onPreview={handlePreview}
+          onCancelPreview={handleCancelPreview}
         />
       </div>
 
       {toast && <div className="toast">{toast}</div>}
+      <ResizeHandle />
     </div>
   );
 }

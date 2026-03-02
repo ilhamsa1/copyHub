@@ -37,12 +37,38 @@ export interface TextChange {
   newText: string;
 }
 
+export interface PropertyChangeDetail {
+  property: string;
+  oldValue: string;
+  newValue: string;
+  delta?: string;
+  direction?: 'up' | 'down' | 'left' | 'right' | 'up-left' | 'up-right' | 'down-left' | 'down-right';
+  oldColor?: string;
+  newColor?: string;
+  changeType?: 'position' | 'size' | 'color' | 'font' | 'opacity' | 'rotation' | 'other';
+}
+
+export interface PropertyChange {
+  nodeName: string;
+  nodeId: string;
+  nodeType: string;
+  changes: PropertyChangeDetail[];
+}
+
+export interface UserInfo {
+  id: string;
+  name: string;
+  photoUrl?: string;
+}
+
 export interface FrameSnapshot {
   timestamp: number;
   label: string;
   state: SerializedNode;
   diffSummary?: string;
   textChanges?: TextChange[];
+  propertyChanges?: PropertyChange[];
+  user?: UserInfo;
 }
 
 export interface FrameInfo {
@@ -59,12 +85,16 @@ export type UIMessage =
   | { type: 'take-snapshot'; frameId: string; label: string }
   | { type: 'rollback'; frameId: string; snapshotIndex: number }
   | { type: 'delete-snapshot'; frameId: string; snapshotIndex: number }
-  | { type: 'resize-ui'; width: number; height: number };
+  | { type: 'resize-ui'; width: number; height: number }
+  | { type: 'preview-snapshot'; frameId: string; snapshotIndex: number }
+  | { type: 'cancel-preview'; frameId: string };
 
 // Messages from Plugin → UI
 export type PluginMessage =
   | { type: 'frames-data'; frames: FrameInfo[] }
   | { type: 'history-data'; frameId: string; snapshots: FrameSnapshot[] }
   | { type: 'snapshot-taken'; frameId: string; snapshots: FrameSnapshot[] }
-  | { type: 'rollback-done'; frameId: string }
+  | { type: 'rollback-done'; frameId: string; snapshots: FrameSnapshot[] }
+  | { type: 'preview-started'; frameId: string; snapshotIndex: number }
+  | { type: 'preview-cancelled'; frameId: string }
   | { type: 'error'; message: string };
